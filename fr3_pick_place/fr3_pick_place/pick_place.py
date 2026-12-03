@@ -89,21 +89,40 @@ class PickPlace(Node):
 
     def __init__(self, node_name='pick_place'):
         super().__init__(node_name)
-        self.declare_parameter('cube_positions', [0.45, -0.30, 0.62, -0.30, 0.53, -0.12])
+        self.declare_parameter('cube_positions', [
+            0.45, -0.30,
+            0.45, -0.20, 
+            0.45, -0.10, 
+            0.45,  0.00, 
+            0.45,  0.10, 
+            0.45,  0.20
+        ])
         self.declare_parameter('basket_xy', [0.55, 0.25])
         self.declare_parameter('table_height', 0.2)
-        self.declare_parameter('cube_size', 0.04)
+        self.declare_parameter('cube_sizes', [0.04, 0.03, 0.04, 0.03, 0.04, 0.03])
+        self.declare_parameter('cube_colors', ['red', 'red', 'green', 'green', 'blue', 'blue'])
+        self.declare_parameter('color', 'green')
         self.declare_parameter('approach_height', 0.12)
         self.declare_parameter('velocity_scaling', 0.3)
 
         flat = self.get_parameter('cube_positions').value
-        self.cubes = {f'cube_{i + 1}': (flat[2 * i], flat[2 * i + 1])
-                      for i in range(len(flat) // 2)}
+        sizes = self.get_parameter('cube_sizes').value
+        colors_list = self.get_parameter('cube_colors').value
+        target_color = self.get_parameter('color').value
+        color_map = {'red': (0.8, 0.1, 0.1), 'green': (0.1, 0.7, 0.1), 'blue': (0.1, 0.2, 0.8)}
+        self.cubes = {}
+        self.cube_sizes_dict = {}
+        for i in range(len(colors_list)):
+            if colors_list[i] == target_color:
+                cube_id = f'cube_{i + 1}'
+                self.cubes[cube_id] = (flat[2 * i], flat[2 * i + 1])
+                self.cube_sizes_dict[cube_id] = sizes[i]
+
         self.colors = {'table': TABLE_COLOR, 'basket': BASKET_COLOR}
-        self.colors.update(zip(self.cubes, CUBE_COLORS))
+        for cube_id in self.cubes.keys():
+            self.colors[cube_id] = color_map[target_color]
         self.basket_xy = self.get_parameter('basket_xy').value
         self.table_height = self.get_parameter('table_height').value
-        self.cube_size = self.get_parameter('cube_size').value
         self.approach = self.get_parameter('approach_height').value
         self.speed = self.get_parameter('velocity_scaling').value
 
@@ -151,7 +170,7 @@ class PickPlace(Node):
         return self.apply_scene(scene) if object_ids else True
 
     def cube_object(self, cube_id, x, y, z):
-        size = (self.cube_size,) * 3
+        size = (self.cube_sizes_dict[cube_id],) * 3
         return make_object(cube_id, [(size, make_pose(x, y, z, NO_ROTATION))], BASE_FRAME)
 
     def basket_object(self):
@@ -174,7 +193,7 @@ class PickPlace(Node):
                             BASE_FRAME)
         scene = PlanningScene()
         scene.world.collision_objects = [table, self.basket_object()] + [
-            self.cube_object(cube_id, x, y, h + self.cube_size / 2)
+            self.cube_object(cube_id, x, y, h + self.cube_sizes_dict[cube_id] / 2)
             for cube_id, (x, y) in self.cubes.items()
         ]
         scene.object_colors = [make_color(i, rgb) for i, rgb in self.colors.items()]
@@ -184,7 +203,7 @@ class PickPlace(Node):
         # Reusing the world object's id moves the cube from the world to the robot.
         attached = AttachedCollisionObject(link_name=TCP_LINK, touch_links=HAND_LINKS)
         attached.object = make_object(
-            cube_id, [((self.cube_size,) * 3, make_pose(0.0, 0.0, 0.0, NO_ROTATION))], TCP_LINK)
+            cube_id, [((self.cube_sizes_dict[cube_id],) * 3, make_pose(0.0, 0.0, 0.0, NO_ROTATION))], TCP_LINK)
         scene = PlanningScene()
         scene.robot_state.attached_collision_objects = [attached]
         return self.apply_scene(scene)
@@ -197,7 +216,7 @@ class PickPlace(Node):
         scene = PlanningScene()
         scene.robot_state.attached_collision_objects = [detach]
         scene.world.collision_objects = [self.cube_object(
-            cube_id, x, y, self.table_height + BASKET_WALL + self.cube_size / 2)]
+            cube_id, x, y, self.table_height + BASKET_WALL + self.cube_sizes_dict[cube_id] / 2)]
         scene.object_colors = [make_color(cube_id, self.colors[cube_id])]
         return self.apply_scene(scene)
 
@@ -271,16 +290,17 @@ class PickPlace(Node):
         return result.error_code.val == MoveItErrorCodes.SUCCESS
 
     def cube_steps(self, cube_id, cube_xy, drop_offset):
-        grasp_z = self.table_height + self.cube_size / 2
+        c_size = self.cube_sizes_dict[cube_id]
+        grasp_z = self.table_height + c_size / 2
         above_z = grasp_z + self.approach
         drop_x = self.basket_xy[0] + drop_offset[0]
         drop_y = self.basket_xy[1] + drop_offset[1]
-        drop_z = self.table_height + BASKET_HEIGHT + DROP_CLEARANCE + self.cube_size / 2
+        drop_z = self.table_height + BASKET_HEIGHT + DROP_CLEARANCE + c_size / 2
         return [
             (f'Move above {cube_id}', lambda: self.move_to_pose(make_pose(*cube_xy, above_z))),
             (f'Approach {cube_id}', lambda: self.move_straight(make_pose(*cube_xy, grasp_z))),
             (f'Attach {cube_id} to gripper', lambda: self.attach(cube_id)),
-            ('Close gripper', lambda: self.set_gripper(self.cube_size / 2 - GRIP_SQUEEZE)),
+            ('Close gripper', lambda: self.set_gripper(c_size / 2 - GRIP_SQUEEZE)),
             (f'Lift {cube_id}', lambda: self.move_straight(make_pose(*cube_xy, above_z))),
             ('Move over basket', lambda: self.move_to_pose(make_pose(drop_x, drop_y, drop_z))),
             ('Open gripper', lambda: self.set_gripper(HAND_OPEN)),
